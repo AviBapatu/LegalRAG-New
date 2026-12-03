@@ -9,12 +9,15 @@ from pydantic import BaseModel, Field, field_validator
 
 class ChatTurn(BaseModel):
     role: Literal["user", "assistant"]
-    content: str
+    content: str = Field(..., max_length=4000)
 
 
 class ChatRequest(BaseModel):
     question: str = Field(..., min_length=1, max_length=2000)
-    conversation_history: list[ChatTurn] = Field(default_factory=list)
+    conversation_history: list[ChatTurn] = Field(default_factory=list, max_length=16)
+
+    allow_retrieval_only: bool = False
+    case_context: str = Field(default="", max_length=12000)
 
     @field_validator("question")
     @classmethod
@@ -31,6 +34,8 @@ class EvidenceItem(BaseModel):
     source_doc: str | None = None
     section: str | None = None
     heading: str | None = None
+    case_name: str | None = None
+    citation: str | None = None
     parent: str | None = None
     hierarchy_path: list[str] = Field(default_factory=list)
     court: str | None = None
@@ -44,6 +49,8 @@ class RelatedCase(BaseModel):
     source_doc: str | None = None
     section: str | None = None
     heading: str | None = None
+    case_name: str | None = None
+    citation: str | None = None
     court: str | None = None
     date: str | None = None
     retrieval_score: float | None = None
@@ -62,6 +69,7 @@ class CitationValidation(BaseModel):
 class ChatResponse(BaseModel):
     question: str
     answer: str
+    generation_status: Literal["complete", "retrieval_only", "no_evidence"] = "complete"
     evidence: list[EvidenceItem]
     related_cases: list[RelatedCase]
     limitations: list[str]

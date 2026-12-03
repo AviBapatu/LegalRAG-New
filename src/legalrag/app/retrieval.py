@@ -8,12 +8,17 @@ judgments retriever keeps its configured ``rrf_k`` (10) unchanged.
 from __future__ import annotations
 
 from pathlib import Path
+import re
 from typing import Any
 
 import yaml
 
-from legalrag.retrieval import HybridRetriever
-from legalrag.retrieval.pipeline import _rrf_score
+from typing import TYPE_CHECKING
+if TYPE_CHECKING:
+    from legalrag.retrieval import HybridRetriever
+
+def _rrf_score(rank: int, rrf_k: int) -> float:
+    return 1.0 / (rrf_k + rank + 1)
 
 # category -> (config file, HybridRetriever category)
 CATEGORY_CONFIG: dict[str, tuple[str, str]] = {
@@ -32,6 +37,7 @@ def load_config(path: str | Path) -> dict:
 
 def build_retrievers(root: str | Path, categories: tuple[str, ...] = CATEGORIES) -> dict[str, HybridRetriever]:
     """Build one ``HybridRetriever`` per category from its own config file."""
+    from legalrag.retrieval import HybridRetriever
     root = Path(root)
     retrievers: dict[str, HybridRetriever] = {}
     for category in categories:
@@ -55,7 +61,10 @@ class MultiCategoryRetriever:
         # rank-RRF ties: categories use different rrf_k/boost scales, so native
         # scores are not merged directly, but a stronger match should win a tie.
         category_strength: dict[str, float] = {}
+        constitutional = bool(re.search(r"\barticle\s+\d+[a-z]?\b", question, re.I)) and bool(re.search(r"\bconstitution(?:al)?\b", question, re.I)) and not re.search(r"\b(section|statute|act|crpc|ipc|bnss|bns)\b", question, re.I)
         for category, retriever in self.retrievers.items():
+            if constitutional and category == "acts" and "constitution" in self.retrievers:
+                continue
             results = retriever.search(question)
             if results:
                 category_strength[category] = float(results[0][1])
@@ -67,7 +76,7 @@ class MultiCategoryRetriever:
 
         def _sort_key(chunk_id: str) -> tuple[float, float]:
             category = meta[chunk_id].get("category")
-            return (scores[chunk_id], category_strength.get(category, 0.0))
+            return (scores[chunk_id], float("inf") if constitutional and category == "constitution" else category_strength.get(category, 0.0))
 
         ordered = sorted(scores, key=_sort_key, reverse=True)[:top_k]
         return [(cid, scores[cid], meta[cid]) for cid in ordered]

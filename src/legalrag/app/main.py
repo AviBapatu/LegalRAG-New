@@ -14,15 +14,18 @@ client) is built lazily on first use so the app imports and starts quickly.
 from __future__ import annotations
 
 import json
+import logging
 import threading
 from pathlib import Path
 
-from fastapi import FastAPI, HTTPException, Response
+from fastapi import FastAPI, HTTPException, Response, Request
 from fastapi.responses import FileResponse
+from starlette.concurrency import run_in_threadpool
 from fastapi.staticfiles import StaticFiles
 
 from legalrag.app import retrieval as R
 from legalrag.app.pdf import build_pdf
+from legalrag.app.upload import extract_case_text, MAX_UPLOAD_BYTES
 from legalrag.app.schemas import (
     CategoryEval,
     ChatRequest,
@@ -34,6 +37,8 @@ from legalrag.app.service import ChatService
 from legalrag.app.text_store import MultiCorpusTextStore
 from legalrag.eval.runner import evaluate_retriever
 from legalrag.generation.client import OpenRouterClient, OpenRouterError
+
+logger = logging.getLogger(__name__)
 
 ROOT = Path(__file__).resolve().parents[3]
 
@@ -115,8 +120,9 @@ def create_app(
             raise HTTPException(status_code=500, detail="Service initialisation failed.")
         history = [turn.model_dump() for turn in request.conversation_history] or None
         try:
-            return service.chat(request.question, history)
+            return service.chat(request.question, history, allow_retrieval_only=request.allow_retrieval_only, case_context=request.case_context)
         except OpenRouterError:
+            logger.warning("OpenRouter generation unavailable; see model status warnings.")
             raise HTTPException(
                 status_code=503,
                 detail="Generation is unavailable (OpenRouter). Ensure OPENROUTER_API_KEY is set on the server.",
@@ -137,8 +143,9 @@ def create_app(
             raise HTTPException(status_code=500, detail="Service initialisation failed.")
         history = [turn.model_dump() for turn in request.conversation_history] or None
         try:
-            data = service.chat(request.question, history)
+            data = service.chat(request.question, history, allow_retrieval_only=request.allow_retrieval_only, case_context=request.case_context)
         except OpenRouterError:
+            logger.warning("OpenRouter generation unavailable; see model status warnings.")
             raise HTTPException(
                 status_code=503,
                 detail="Generation is unavailable (OpenRouter). Ensure OPENROUTER_API_KEY is set on the server.",
@@ -156,6 +163,34 @@ def create_app(
             media_type="application/pdf",
             headers={"Content-Disposition": 'attachment; filename="legalrag-answer.pdf"'},
         )
+
+    @app.post("/report/pdf")
+    def report_pdf(report: ChatResponse) -> Response:
+        # Client-supplied snapshot, not a signed or independently verified record.
+        if len(report.model_dump_json()) > 200_000:
+            raise HTTPException(413, "Report is too large.")
+        return Response(build_pdf(report.model_dump()), media_type="application/pdf",
+                        headers={"Content-Disposition": 'attachment; filename="legalrag-answer.pdf"'})
+
+    @app.post("/case/extract")
+    async def case_extract(request: Request) -> dict:
+        content_type = request.headers.get("content-type", "").split(";", 1)[0].lower()
+        if content_type not in {"application/pdf", "text/plain"}:
+            raise HTTPException(415, "Upload a PDF or UTF-8 text file.")
+        content = bytearray()
+        async for chunk in request.stream():
+            if len(content) + len(chunk) > MAX_UPLOAD_BYTES:
+                raise HTTPException(413, "File must be at most 5 MB.")
+            content.extend(chunk)
+        try:
+            return await run_in_threadpool(extract_case_text, bytes(content), content_type)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc))
+
+    @app.get("/favicon.ico", include_in_schema=False)
+    def favicon():
+        icon = frontend / "favicon.svg"
+        return FileResponse(icon, media_type="image/svg+xml") if icon.is_file() else Response(status_code=204)
 
     @app.get("/eval", response_model=EvalResponse)
     def run_eval(k: str = "1,3,5,10") -> EvalResponse:

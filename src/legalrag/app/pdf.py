@@ -9,6 +9,8 @@ limitations, and related cases.
 from __future__ import annotations
 
 from typing import Any
+import re
+import unicodedata
 
 PAGE_WIDTH = 595
 PAGE_HEIGHT = 842
@@ -24,11 +26,24 @@ FOOTER = (
 
 
 def _ascii(value: Any) -> str:
-    return str(value if value is not None else "").encode("ascii", "replace").decode("ascii")
+    text = str(value if value is not None else "")
+    text = text.translate(str.maketrans({"—": "-", "–": "-", "‘": "'", "’": "'", "“": '\"', "”": '\"', "…": "...", "•": "-", " ": " ", "₹": "Rs. ", "§": "Section "}))
+    # Helvetica's standard Latin font cannot render every script. Use an explicit
+    # marker instead of corrupting or silently deleting unsupported characters.
+    text = unicodedata.normalize("NFKD", text)
+    text = "".join(ch for ch in text if not unicodedata.combining(ch))
+    return re.sub(r"[^\x00-\x7f]+", "[non-Latin text]", text)
 
 
 def _escape(value: str) -> str:
     return value.replace("\\", "\\\\").replace("(", "\\(").replace(")", "\\)")
+
+
+def _plain_markdown(text: str) -> str:
+    text = re.sub(r"(?m)^\s{0,3}#{1,6}\s+", "", text)
+    text = re.sub(r"\*\*(.+?)\*\*|__(.+?)__", lambda m: m.group(1) or m.group(2), text)
+    text = re.sub(r"(?<!\w)\*([^*\n]+)\*", r"\1", text)
+    return re.sub(r"`([^`\n]+)`", r"\1", text)
 
 
 def _wrap(text: str, width: int = MAX_CHARS) -> list[str]:
@@ -58,11 +73,13 @@ def build_lines(data: dict[str, Any]) -> list[str]:
     out.append("")
     out.append("Answer")
     out.append("-" * 60)
-    out.extend(_wrap(str(data.get("answer", ""))))
+    if data.get("generation_status") == "retrieval_only":
+        out.append("AI unavailable - retrieved passages only, not legal analysis.")
+    out.extend(_wrap(_plain_markdown(str(data.get("answer", "")))))
     out.append("")
 
     evidence = data.get("evidence") or []
-    out.append("Cited authorities")
+    out.append("Retrieved passages" if data.get("generation_status") == "retrieval_only" else "Cited authorities")
     out.append("-" * 60)
     if not evidence:
         out.append("No cited passages were returned.")
@@ -92,7 +109,9 @@ def build_lines(data: dict[str, Any]) -> list[str]:
         out.append("No related cases were found.")
     else:
         for item in related:
-            bits = [_ascii(item.get("source_doc"))]
+            bits = [_ascii(item.get("case_name") or "Case name unavailable"), _ascii(item.get("source_doc"))]
+            if item.get("citation"):
+                bits.append(_ascii(item.get("citation")))
             if item.get("section"):
                 bits.append("section " + _ascii(item.get("section")))
             if item.get("court"):
@@ -109,6 +128,7 @@ def build_lines(data: dict[str, Any]) -> list[str]:
         out.extend(_wrap("- " + str(limitation)))
     out.append("")
     out.extend(_wrap(FOOTER))
+    out.extend(_wrap("Export of the displayed conversation response; not a certified legal record. Non-Latin scripts may be represented by a marker."))
     return out
 
 
@@ -117,7 +137,10 @@ def _content_stream(page_lines: list[str]) -> bytes:
     for index, line in enumerate(page_lines):
         if index:
             parts.append(f"0 -{LINE_HEIGHT} Td")
-        parts.append(f"({_escape(_ascii(line))}) Tj")
+        if line in {"LegalRAG - Answer", "Answer", "Cited authorities", "Retrieved passages", "Related cases", "Limitations"}:
+            parts.extend(["/F2 11 Tf", "0.08 0.15 0.27 rg", f"({_escape(_ascii(line))}) Tj", f"/F1 {FONT_SIZE} Tf", "0 0 0 rg"])
+        else:
+            parts.append(f"({_escape(_ascii(line))}) Tj")
     parts.append("ET")
     body = "\n".join(parts).encode("latin-1", "replace")
     return b"<< /Length " + str(len(body)).encode() + b" >>\nstream\n" + body + b"\nendstream"
@@ -131,15 +154,16 @@ def build_pdf(data: dict[str, Any]) -> bytes:
 
     objects: dict[int, bytes] = {}
     objects[1] = b"<< /Type /Catalog /Pages 2 0 R >>"
-    kids = " ".join(f"{4 + 2 * k} 0 R" for k in range(n_pages))
+    kids = " ".join(f"{5 + 2 * k} 0 R" for k in range(n_pages))
     objects[2] = f"<< /Type /Pages /Kids [{kids}] /Count {n_pages} >>".encode()
     objects[3] = b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"
+    objects[4] = b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>"
     for k, page_lines in enumerate(pages):
-        page_num = 4 + 2 * k
+        page_num = 5 + 2 * k
         content_num = page_num + 1
         objects[page_num] = (
             f"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {PAGE_WIDTH} {PAGE_HEIGHT}] "
-            f"/Resources << /Font << /F1 3 0 R >> >> /Contents {content_num} 0 R >>"
+            f"/Resources << /Font << /F1 3 0 R /F2 4 0 R >> >> /Contents {content_num} 0 R >>"
         ).encode()
         objects[content_num] = _content_stream(page_lines)
 

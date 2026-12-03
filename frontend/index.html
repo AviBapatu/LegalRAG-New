@@ -3,55 +3,58 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>LegalRAG</title>
+  <meta name="description" content="LegalRAG — Indian legal research workspace." />
+  <title>LegalRAG — Indian legal research</title>
+  <link rel="icon" type="image/svg+xml" href="/static/favicon.svg" />
   <link rel="stylesheet" href="/static/styles.css" />
 </head>
 <body>
-  <header>
-    <h1>LegalRAG</h1>
-    <p class="subtitle">Evidence-grounded answers over the Acts, Constitution and Judgments corpus.</p>
-  </header>
-
-  <main>
-    <form id="ask-form">
-      <label for="question">Your legal question</label>
-      <textarea id="question" rows="3" placeholder="e.g. What does Article 21 of the Constitution guarantee?"></textarea>
-      <div class="controls">
-        <button id="ask" type="submit">Ask</button>
-        <button id="pdf" type="button" class="secondary" disabled>Download PDF</button>
-        <span id="status" class="status" role="status" aria-live="polite"></span>
-      </div>
-    </form>
-
-    <div id="error" class="error hidden" role="alert"></div>
-
-    <section id="result" class="hidden">
-      <article class="panel">
-        <h2>Answer</h2>
-        <div id="answer" class="answer"></div>
-      </article>
-
-      <article class="panel">
-        <h2>Limitations</h2>
-        <ul id="limitations"></ul>
-      </article>
-
-      <article class="panel">
-        <h2>Cited authorities</h2>
-        <div id="evidence"></div>
-      </article>
-
-      <article class="panel">
-        <h2>Related cases</h2>
-        <div id="related"></div>
-      </article>
-    </section>
-  </main>
-
-  <footer>
-    <p>Informational output only — not legal advice. Answers are grounded in retrieved passages; substantive legal support is not automatically verified.</p>
-  </footer>
-
+  <div class="app-shell">
+    <header class="app-header">
+      <div class="brand"><span class="brand-mark" aria-hidden="true">LR</span><div><h1>LegalRAG</h1><p class="tagline">Indian legal research assistant</p></div></div>
+      <button id="new-chat" type="button" class="btn btn-ghost-light">+ New chat</button>
+    </header>
+    <aside class="sidebar" aria-label="Research workspace">
+      <p class="eyebrow">RESEARCH WORKSPACE</p>
+      <h2>Find the law.<br>Understand the context.</h2>
+      <p>Research questions, review supporting passages and explore related judgments.</p>
+      <div class="side-rule"></div>
+      <p class="eyebrow">INDEXED SOURCES</p>
+      <div class="source-line"><span>01</span> Constitution of India</div>
+      <div class="source-line"><span>02</span> Statutory provisions</div>
+      <div class="source-line"><span>03</span> Indian judgments</div>
+      <div class="side-rule"></div>
+      <p class="eyebrow">RESEARCH NOTE</p>
+      <p>Coverage is limited to the indexed corpus. Verify current law and case citations before relying on results.</p>
+    </aside>
+    <main class="workspace">
+      <div class="research-bar"><span>Legal research</span><span class="muted">India · Corpus-based</span></div>
+      <section id="empty-state" class="empty-state">
+        <div class="welcome-icon" aria-hidden="true">§</div>
+        <p class="eyebrow">YOUR LEGAL RESEARCH ASSISTANT</p>
+        <h2>What would you like to research?</h2>
+        <p>Ask about a law, explore a legal issue, or attach case details. Review the supporting sources alongside the answer.</p>
+        <div class="examples" id="examples" aria-label="Example questions">
+          <button type="button" class="chip" data-q="What does Article 21 of the Indian Constitution guarantee?"> <strong>Constitutional rights</strong><span>Explore Article 21 →</span></button>
+          <button type="button" class="chip" data-q="What is the punishment under Section 66C of the IT Act, 2000 for identity theft?"><strong>Cybercrime law</strong><span>Understand Section 66C →</span></button>
+          <button type="button" class="chip" data-q="Which legal principles govern anticipatory bail in the indexed judgments?"><strong>Case research</strong><span>Explore bail judgments →</span></button>
+        </div>
+      </section>
+      <section id="conversation" class="conversation" aria-label="Conversation" aria-live="polite"></section>
+      <section class="composer-card" aria-labelledby="composer-title">
+        <h2 id="composer-title" class="sr-only">Ask a legal question</h2>
+        <form id="ask-form" autocomplete="off">
+          <label for="question" class="sr-only">Your legal question</label>
+          <textarea id="question" rows="2" maxlength="2000" placeholder="Ask a legal question or follow up on an answer…"></textarea>
+          <div class="attachment-row"><label class="attach-control">＋ Attach case <input type="file" id="attachment" accept=".pdf,.txt,application/pdf,text/plain" /></label><span id="attachment-label" class="muted"></span><button type="button" id="remove-attachment" class="link-btn hidden">Remove</button></div>
+          <div class="composer-actions"><button id="ask" type="submit" class="btn btn-primary">Send ↑</button><button id="copy" type="button" class="btn btn-ghost" disabled>Copy answer</button><button id="pdf" type="button" class="btn btn-ghost" disabled>Download PDF</button><span id="status" class="status" role="status" aria-live="polite"></span></div>
+          <p class="hint">Ctrl + Enter to send · PDF/TXT up to 5 MB · Avoid confidential details</p>
+        </form>
+        <div id="error" class="banner error hidden" role="alert"></div><button type="button" id="retry" class="btn btn-ghost hidden">Retry question</button>
+      </section>
+      <footer class="app-footer">General legal information, not legal advice. Citation labels are checked; substantive support and current-law status are not automatically verified.</footer>
+    </main>
+  </div>
   <script src="/static/app.js"></script>
 </body>
 </html>

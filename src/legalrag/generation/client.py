@@ -3,11 +3,17 @@
 from __future__ import annotations
 
 import os
+import logging
+import re
+import time
+from pathlib import Path
 from typing import Any
 
 import httpx
 from dotenv import load_dotenv
 
+
+logger = logging.getLogger(__name__)
 
 OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions"
 
@@ -26,7 +32,7 @@ class OpenRouterClient:
         http_client: Any | None = None,
         timeout: float = 60.0,
     ) -> None:
-        load_dotenv()
+        load_dotenv(Path(__file__).resolve().parents[3] / ".env")
         generation = config.get("generation", {})
         if generation.get("provider", "openrouter") != "openrouter":
             raise ValueError("OpenRouterClient requires provider='openrouter'.")
@@ -36,6 +42,7 @@ class OpenRouterClient:
         self.temperature = float(generation.get("temperature", 0.2))
         self.max_tokens = int(generation.get("max_tokens", 1024))
         self.api_key = api_key if api_key is not None else os.getenv("OPENROUTER_API_KEY", "")
+        self.retry_rounds = max(0, min(1, int(generation.get("retry_rounds", 0))))
         self._owns_client = http_client is None
         self.http_client = http_client or httpx.Client(timeout=timeout)
 
@@ -51,6 +58,7 @@ class OpenRouterClient:
     ) -> str:
         """Generate text, trying the fallback model if the primary fails."""
         if not self.api_key:
+            logger.warning("OpenRouter API key is missing.")
             raise OpenRouterError(
                 "OPENROUTER_API_KEY is missing. Set it as an environment variable."
             )
@@ -62,7 +70,12 @@ class OpenRouterClient:
             models.append(self.fallback_model)
 
         errors: list[str] = []
-        for model in models:
+        retryable = False
+        for model in models + models * self.retry_rounds:
+            if len(errors) >= len(models):
+                if not retryable:
+                    break
+                time.sleep(1)
             payload = {
                 "model": model,
                 "messages": messages,
@@ -114,10 +127,34 @@ class OpenRouterClient:
                         f"reasoning_chars={reasoning_chars})."
                     )
 
-                return content.strip()
+                finish_reason = choice.get("finish_reason")
+                if finish_reason in {"length", "content_filter", "error", "tool_calls", "function_call"}:
+                    raise ValueError("Incomplete completion")
+
+                answer = content.strip()
+                # Legal answers must be final prose, not a planning transcript.
+                # Do not apply this contract to generic client calls.
+                legal_prompt = any(m.get("role") == "system" and "LegalRAG" in m.get("content", "") for m in messages)
+                if legal_prompt:
+                    if not re.match(r"^(?:#{1,6}\s+)?(?:\*\*)?Answer(?:\*\*)?(?:\s|:|$)", answer, re.I):
+                        raise ValueError("Missing final answer heading")
+                    if re.search(r"(?:source_doc\s*:|document summary\s*:|\bcategory\s*:\s*(?:constitution|judgments|acts)\b|<think>|</think>)", answer, re.I):
+                        raise ValueError("Raw metadata or reasoning in answer")
+                return answer
 
             except (httpx.HTTPError, KeyError, IndexError, TypeError, ValueError) as exc:
-                errors.append(f"{model}: {type(exc).__name__}: {exc}")
+                status = exc.response.status_code if isinstance(exc, httpx.HTTPStatusError) else None
+                retryable = retryable or status in {408, 429, 500, 502, 503, 504} or isinstance(exc, httpx.TransportError)
+                reason = f"HTTP {status}" if status is not None else type(exc).__name__
+                # Do not log response bodies, headers, prompts, or credentials.
+                if isinstance(exc, ValueError) and str(exc).startswith("Empty or non-text content"):
+                    reason += " (finish_reason=length)" if "finish_reason=length" in str(exc) else " (empty content)"
+                if isinstance(exc, ValueError) and str(exc) in {"Incomplete completion", "Missing final answer heading", "Raw metadata or reasoning in answer"}:
+                    reason = str(exc)
+                errors.append(f"{model}: {reason}")
+                logger.warning("OpenRouter model %s failed: %s", model, reason)
+                if status in {401, 403}:
+                    break
 
         raise OpenRouterError(
             "Generation failed for all configured models. " + " | ".join(errors)

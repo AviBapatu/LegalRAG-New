@@ -13,8 +13,12 @@ class FakeMultiRetriever:
         self.results = results
         self.related = related or []
         self.related_calls = []
+        self.search_calls = 0
+        self.queries = []
 
     def search(self, question):
+        self.search_calls += 1
+        self.queries.append(question)
         return self.results
 
     def related_cases(self, question, k):
@@ -156,3 +160,62 @@ def test_response_does_not_leak_api_key(monkeypatch):
     response = client.post("/chat", json={"question": "Article 21?"})
 
     assert "SECRET-KEY-12345" not in response.text
+
+
+def test_history_is_forwarded_and_prior_labels_stripped():
+    retriever = FakeMultiRetriever([(CHUNK, 0.25, {"category": "judgments"})])
+    client, generation = make_client(retriever=retriever)
+
+    history = [
+        {"role": "user", "content": "What is Article 21?"},
+        {"role": "assistant", "content": "It protects life and liberty [S1] and more (S2)."},
+    ]
+    response = client.post("/chat", json={"question": "Explain further", "conversation_history": history})
+
+    assert response.status_code == 200
+    messages = generation.calls[0]
+    roles = [m["role"] for m in messages]
+    assert roles[0] == "system"
+    assert "user" in roles and "assistant" in roles
+    history_contents = "\n".join(
+        m["content"] for m in messages[1:-1] if m["role"] in {"user", "assistant"}
+    )
+    # Prior context is present, but old citation labels are neutralised.
+    assert "What is Article 21?" in history_contents
+    assert "[S1]" not in history_contents
+    assert "(S2)" not in history_contents
+    # The current evidence labels are still supplied for this answer.
+    assert "[S1]" in messages[-1]["content"]
+    # Final instruction states history is not evidence.
+    assert "context only" in messages[-1]["content"].lower()
+    # Retrieval blends the prior user question so follow-up references resolve.
+    assert "What is Article 21?" in retriever.queries[-1]
+    assert "Explain further" in retriever.queries[-1]
+
+
+def test_first_turn_retrieval_uses_the_exact_question():
+    retriever = FakeMultiRetriever([(CHUNK, 0.25, {"category": "judgments"})])
+    client, _ = make_client(retriever=retriever)
+
+    client.post("/chat", json={"question": "A standalone question"})
+
+    assert retriever.queries[-1] == "A standalone question"
+
+
+def test_retrieval_runs_again_for_each_turn():
+    retriever = FakeMultiRetriever([(CHUNK, 0.25, {"category": "judgments"})])
+    client, _ = make_client(retriever=retriever)
+
+    client.post("/chat", json={"question": "first"})
+    client.post(
+        "/chat",
+        json={
+            "question": "second",
+            "conversation_history": [
+                {"role": "user", "content": "first"},
+                {"role": "assistant", "content": "an earlier answer"},
+            ],
+        },
+    )
+
+    assert retriever.search_calls == 2
