@@ -91,8 +91,18 @@ chunking:
         - {pattern: '^[ \t]*\([a-z]\)', level: 2}
 
 retrieval:
-  embedding_model: nomic-embed-text   # config value — never hardcoded; swapped in M2 ablation
-  embedding_batch_size: 32            # chunks per forward pass; keep low (≤32) on machines with ≤8 GiB RAM
+  # Deployment profile: free OpenRouter embeddings (no local torch/model).
+  # Original Nomic profile preserved in config_nomic_local.yaml.
+  embedding_provider: openrouter
+  embedding_model: nvidia/nemotron-3.5-embed-8b:free
+  embedding_fallback_model: nvidia/nemotron-3.5-embed-1b:free
+  embedding_dimensions: 512            # both Nemotron endpoints support 512
+  embedding_normalize: true
+  embedding_document_prefix: ""        # Nemotron needs no task prefix
+  embedding_preprocessing: none
+  embedding_timeout: 30
+  embedding_max_retries: 3
+  embedding_batch_size: 128            # API inputs per request (bounded, resumable)
   index_dir: data/index
   top_k: 10
   rrf_k: 60                    # Reciprocal Rank Fusion smoothing constant

@@ -1,12 +1,18 @@
 """M3 hybrid retrieval pipeline with RRF, MMR, and structural/citation boosting."""
 
+import json
+import logging
+import os
 import re
+
 import numpy as np
 from pathlib import Path
 from typing import List, Tuple, Dict, Any
 
 from .index import FAISSDenseIndex, BM25SparseIndex, ChunkStore
 from .embedding import Embedder, NOMIC_QUERY_PREFIX
+
+logger = logging.getLogger(__name__)
 
 
 def extract_explicit_references(query: str) -> List[Tuple[str, str]]:
@@ -101,28 +107,99 @@ class HybridRetriever:
         
         use_sac = config.get("chunking", {}).get("use_sac", True)
         sac_suffix = "sac" if use_sac else "no_sac"
-        self.namespace = f"{self.category}_{self.model_name}_{sac_suffix}"
+        # Model ids such as "vendor/model:free" contain "/" and ":", which are
+        # unsafe in filenames; sanitise so namespaces stay portable.
+        safe_model = re.sub(r"[^A-Za-z0-9._-]", "_", self.model_name)
+        self.namespace = f"{self.category}_{safe_model}_{sac_suffix}"
         prefix = str(self.index_dir / self.namespace)
         
         self.embedder = Embedder.from_config(self.retrieval_cfg)
-        
+
+        def _resolve(name: str) -> tuple[str, bool]:
+            """Return (prefix, model_specific) for a namespace.
+
+            A dense index is reused ONLY when its recorded embedding identity
+            (model, dimension, normalization, prefix, preprocessing) exactly
+            matches this embedder. An 8B index is never searched with 1B
+            vectors, and different dimensions are never mixed.
+            """
+            specific = str(self.index_dir / name)
+            required = None
+            identity_fn = getattr(self.embedder, "index_identity", None)
+            if identity_fn is not None:
+                required = identity_fn()
+
+            def _matches(cand: str) -> bool:
+                if not os.path.exists(cand + "_dense.faiss"):
+                    return False
+                try:
+                    with open(cand + "_meta.json", "r", encoding="utf-8") as fh:
+                        meta = json.load(fh)
+                except Exception:
+                    return False
+                if required is None:
+                    return meta.get("embedding_dimension") == int(self.embedder.dimension)
+                return all(meta.get(k) == v for k, v in required.items())
+
+            if _matches(specific):
+                return specific, True
+            for p in sorted(self.index_dir.glob(f"{self.category}_*_{sac_suffix}_dense.faiss")):
+                cand = str(p)[: -len("_dense.faiss")]
+                if _matches(cand):
+                    return cand, True
+            # BM25 is embedding-model independent: reuse this category's
+            # existing sparse index (any embedding-space namespace).
+            sparse_candidates = sorted(
+                p for p in self.index_dir.glob(f"{self.category}_*_{sac_suffix}_sparse_bm25.pkl")
+            )
+            if sparse_candidates:
+                logger.warning(
+                    "[%s] no dense index matches embedding identity %s; BM25-only",
+                    name, required,
+                )
+                return str(sparse_candidates[0])[: -len("_sparse_bm25.pkl")], False
+            return specific, True
+
+        prefix, model_specific = _resolve(self.namespace)
+
         self.dense = FAISSDenseIndex(self.embedder.dimension)
-        self.dense.load(prefix + "_dense")
-        
+        try:
+            self.dense.load(prefix + "_dense")
+        except (FileNotFoundError, RuntimeError, OSError) as exc:
+            # No compatible dense index for this embedding space (e.g. the
+            # free-hosted 512-d models have not been reindexed yet). Degrade to
+            # BM25-only rather than disabling retrieval entirely.
+            logger.warning(
+                "[%s] dense index unavailable (%s); BM25-only retrieval",
+                self.namespace, type(exc).__name__,
+            )
+            self.dense = None
+
         self.sparse = BM25SparseIndex()
         self.sparse.load(prefix + "_sparse")
-        
+
         self.chunk_store = ChunkStore()
         self.chunk_store.load(str(self.index_dir / "chunk_store.json"))
-        
-        self._doc_id_to_idx = {did: i for i, did in enumerate(self.dense.doc_ids)}
 
-    def search(self, query: str) -> List[Tuple[str, float, dict]]:
+        self._doc_id_to_idx = {did: i for i, did in enumerate(self.dense.doc_ids)} if self.dense else {}
+
+    def search(self, query: str, query_embedding=None) -> List[Tuple[str, float, dict]]:
         doc_prefix = NOMIC_QUERY_PREFIX if "nomic" in self.model_name else ""
-        query_emb = self.embedder.encode([query], prompt_prefix=doc_prefix, normalize=True)[0]
-        
+        dense_ok = self.dense is not None
+        if dense_ok and query_embedding is not None:
+            query_emb = query_embedding
+        elif dense_ok:
+            try:
+                query_emb = self.embedder.encode([query], prompt_prefix=doc_prefix, normalize=True)[0]
+            except Exception as exc:  # embedding unavailable -> sparse-only
+                logger.warning("dense query embedding failed (%s); using BM25-only", type(exc).__name__)
+                dense_ok = False
+                query_emb = None
+        else:
+            query_emb = None
+
         fetch_k = self.top_k * 5
-        dense_results = self.dense.search(query_emb, top_k=fetch_k)
+        dense_results = self.dense.search(query_emb, top_k=fetch_k) if dense_ok else []
         sparse_results = self.sparse.search(query, top_k=fetch_k)
         
         rrf_scores = {}
@@ -180,7 +257,7 @@ class HybridRetriever:
             
         sorted_candidates = sorted(boosted_scores.keys(), key=lambda x: boosted_scores[x], reverse=True)
         
-        if self.use_mmr and len(sorted_candidates) > 0:
+        if self.use_mmr and len(sorted_candidates) > 0 and self.dense is not None:
             final_ids = self._apply_mmr(sorted_candidates, boosted_scores)
         else:
             final_ids = sorted_candidates[:self.top_k]

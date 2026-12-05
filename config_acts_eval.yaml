@@ -90,7 +90,12 @@ chunking:
       - pattern: ^[ \t]*\([a-z]\)
         level: 2
 retrieval:
-  embedding_model: nomic-embed-text
+  embedding_provider: openrouter
+  embedding_model: nvidia/nemotron-3.5-embed-8b:free
+  embedding_fallback_model: nvidia/nemotron-3.5-embed-1b:free
+  embedding_dimensions: 512
+  embedding_timeout: 30
+  embedding_max_retries: 3
   embedding_batch_size: 32
   index_dir: data/pilot/index/acts
   top_k: 10

@@ -246,6 +246,10 @@ class FAISSDenseIndex(VectorStore):
         if expected_metadata:
             _check_meta(f"{path_prefix}_meta.json", expected_metadata)
         self.index = faiss.read_index(f"{path_prefix}.faiss")
+        # Keep the reported dimension in sync with what was actually loaded;
+        # otherwise a caller-constructed dimension can silently disagree with
+        # the on-disk index and FAISS asserts at search time.
+        self.dimension = int(self.index.d)
         with open(f"{path_prefix}_ids.json", "r", encoding="utf-8") as f:
             self._doc_ids = json.load(f)
 

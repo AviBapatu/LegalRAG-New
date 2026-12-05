@@ -53,6 +53,7 @@ class MultiCategoryRetriever:
     def __init__(self, retrievers: dict[str, Any], rrf_k: int = CROSS_CATEGORY_RRF_K) -> None:
         self.retrievers = retrievers
         self.rrf_k = rrf_k
+        self.last_retrieval_mode = "hybrid"
 
     def search(self, question: str, top_k: int = 8) -> list[tuple[str, float, dict]]:
         scores: dict[str, float] = {}
@@ -62,16 +63,33 @@ class MultiCategoryRetriever:
         # scores are not merged directly, but a stronger match should win a tie.
         category_strength: dict[str, float] = {}
         constitutional = bool(re.search(r"\barticle\s+\d+[a-z]?\b", question, re.I)) and bool(re.search(r"\bconstitution(?:al)?\b", question, re.I)) and not re.search(r"\b(section|statute|act|crpc|ipc|bnss|bns)\b", question, re.I)
+        # Embed the query ONCE and reuse across every category retriever.
+        query_embedding, dense_error = self._query_embedding(question)
+        self.last_retrieval_mode = "bm25_only" if dense_error else "hybrid"
         for category, retriever in self.retrievers.items():
             if constitutional and category == "acts" and "constitution" in self.retrievers:
                 continue
-            results = retriever.search(question)
+            try:
+                results = retriever.search(question, query_embedding=query_embedding)
+            except TypeError:
+                results = retriever.search(question)
+            except Exception:
+                # A dense failure at query time must not break the answer; fall
+                # back to BM25-only for every category.
+                dense_error = True
+                self.last_retrieval_mode = "bm25_only"
+                try:
+                    results = retriever.search(question, query_embedding=None)
+                except Exception:
+                    results = []
             if results:
                 category_strength[category] = float(results[0][1])
             for rank, (chunk_id, _score, item_meta) in enumerate(results):
                 scores[chunk_id] = scores.get(chunk_id, 0.0) + _rrf_score(rank, self.rrf_k)
                 merged = dict(item_meta or {})
                 merged.setdefault("category", category)
+                if dense_error:
+                    merged["retrieval_mode"] = "bm25_only"
                 meta[chunk_id] = merged
 
         def _sort_key(chunk_id: str) -> tuple[float, float]:
@@ -80,6 +98,25 @@ class MultiCategoryRetriever:
 
         ordered = sorted(scores, key=_sort_key, reverse=True)[:top_k]
         return [(cid, scores[cid], meta[cid]) for cid in ordered]
+
+    def _query_embedding(self, question: str):
+        """Embed the question once; (embedding, dense_error).
+
+        A dense error means embedding is unavailable (both free models failed /
+        key missing), so callers degrade to clearly-labelled BM25-only results.
+        """
+        first = next(iter(self.retrievers.values()), None)
+        embedder = getattr(first, "embedder", None)
+        if embedder is None:
+            return None, True
+        # If no category has a compatible dense index, skip the paid-latency
+        # embedding call entirely and retrieve with BM25 only.
+        if not any(getattr(r, "dense", None) is not None for r in self.retrievers.values()):
+            return None, True
+        try:
+            return embedder.encode([question], normalize=True)[0], False
+        except Exception:
+            return None, True
 
     def related_cases(self, question: str, top_k: int = 5) -> list[tuple[str, float, dict]]:
         """Top judgment results, treated as related cases."""

@@ -64,6 +64,19 @@ class IndexBuilder:
 
     def _init_embedder(self) -> None:
         if self.embedder is None:
+            # Index construction must use ONE model only: never fall back to a
+            # second model mid-build, which would mix embedding spaces.
+            try:
+                from .embedding import OpenRouterEmbedder
+
+                provider = str(self.retrieval_cfg.get("embedding_provider", "local")).lower()
+                if provider == "openrouter":
+                    self.embedder = OpenRouterEmbedder.from_config(
+                        self.retrieval_cfg, allow_fallback=False
+                    )
+                    return
+            except Exception:
+                pass
             self.embedder = Embedder.from_config(self.retrieval_cfg)
 
     def load_or_build(self, force_rebuild: bool = False) -> None:
@@ -173,7 +186,10 @@ class IndexBuilder:
         is reused directly — no second forward pass through the model.
         """
         sac_suffix = "sac" if self.use_sac else "no_sac"
-        namespace = f"{name}_{self.model_name}_{sac_suffix}"
+        # Same namespace rule as HybridRetriever (sanitised model id).
+        from .embedding import index_namespace
+
+        namespace = index_namespace(name, self.model_name, self.use_sac)
         prefix = self.index_dir / namespace
         prefix_str = str(prefix)
 
@@ -181,10 +197,17 @@ class IndexBuilder:
             "corpus_fingerprint": corp_fp,
             "config_fingerprint": conf_fp,
             "embedding_model": self.model_name,
+            "embedding_dimension": int(self.embedder.dimension) if self.embedder else None,
             "sac_enabled": self.use_sac,
             "document_prefix": doc_prefix,
             "index_version": INDEX_VERSION,
         }
+        # Record the exact embedding contract so serving can verify identity.
+        if self.embedder is not None:
+            identity_fn = getattr(self.embedder, "index_identity", None)
+            if identity_fn is not None:
+                expected_meta.update(identity_fn())
+            expected_meta["embedding_dimension"] = int(self.embedder.dimension)
 
         # Check freshness — skip rebuild if on-disk index matches fingerprints.
         if not force_rebuild:
