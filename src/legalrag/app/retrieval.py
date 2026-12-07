@@ -43,8 +43,20 @@ def build_retrievers(root: str | Path, categories: tuple[str, ...] = CATEGORIES)
     rather than crashing the service; availability is reported via
     ``get_availability``.
     """
-    from legalrag.retrieval import HybridRetriever
+    import os
     root = Path(root)
+    if os.getenv("LEGALRAG_SPARSE_ONLY") == "1":
+        import logging
+        import sqlite3
+        from legalrag.app.sqlite_retrieval import DeploymentSparseRetriever
+        sparse_retrievers = {}
+        for category in categories:
+            try:
+                sparse_retrievers[category] = DeploymentSparseRetriever(root, category)
+            except (OSError, ValueError, RuntimeError, sqlite3.Error) as exc:
+                logging.getLogger(__name__).warning("SQLite category %s unavailable: %s", category, type(exc).__name__)
+        return sparse_retrievers
+    from legalrag.retrieval import HybridRetriever
     retrievers: dict[str, HybridRetriever] = {}
     for category in categories:
         config_file, name = CATEGORY_CONFIG[category]

@@ -107,6 +107,8 @@ class ChatService:
             related = []
             related_unavailable = True
         limitations = self._limitations(result, evidence)
+        if getattr(self.retriever, "last_retrieval_mode", None) == "bm25_only":
+            limitations.append("Keyword-only retrieval: semantic embedding search was not used for this response.")
         if related_unavailable:
             limitations.append("Related-case retrieval was unavailable; retry to explore judgments.")
 
