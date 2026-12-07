@@ -9,10 +9,41 @@ import numpy as np
 from pathlib import Path
 from typing import List, Tuple, Dict, Any
 
-from .index import FAISSDenseIndex, BM25SparseIndex, ChunkStore
+from .index import (
+    BM25SparseIndex,
+    ChunkStore,
+    FAISSDenseIndex,
+    FAISSIVFPQIndex,
+    SQLiteFTS5SparseIndex,
+)
 from .embedding import Embedder, NOMIC_QUERY_PREFIX
 
 logger = logging.getLogger(__name__)
+
+# Index backends are config-selectable so the same retriever serves the flat
+# local indexes and the memory-efficient deployment indexes.
+DENSE_INDEX_TYPES = {"flat": FAISSDenseIndex, "ivfpq": FAISSIVFPQIndex}
+SPARSE_INDEX_TYPES = {"bm25": BM25SparseIndex, "sqlite_fts5": SQLiteFTS5SparseIndex}
+
+
+def _build_dense(dense_cfg: dict, dimension: int):
+    kind = str(dense_cfg.get("type", "flat")).lower()
+    if kind == "ivfpq":
+        return FAISSIVFPQIndex(
+            dimension,
+            nlist=int(dense_cfg.get("nlist", 4096)),
+            m=int(dense_cfg.get("m", 64)),
+            nbits=int(dense_cfg.get("nbits", 8)),
+            nprobe=int(dense_cfg.get("nprobe", 16)),
+        )
+    return FAISSDenseIndex(dimension)
+
+
+def _build_sparse(sparse_cfg: dict):
+    kind = str(sparse_cfg.get("type", "bm25")).lower()
+    if kind == "sqlite_fts5":
+        return SQLiteFTS5SparseIndex()
+    return BM25SparseIndex()
 
 
 def extract_explicit_references(query: str) -> List[Tuple[str, str]]:
@@ -162,7 +193,7 @@ class HybridRetriever:
 
         prefix, model_specific = _resolve(self.namespace)
 
-        self.dense = FAISSDenseIndex(self.embedder.dimension)
+        self.dense = _build_dense(self.retrieval_cfg.get("dense_index", {}) or {}, self.embedder.dimension)
         try:
             self.dense.load(prefix + "_dense")
         except (FileNotFoundError, RuntimeError, OSError) as exc:
@@ -175,7 +206,7 @@ class HybridRetriever:
             )
             self.dense = None
 
-        self.sparse = BM25SparseIndex()
+        self.sparse = _build_sparse(self.retrieval_cfg.get("sparse_index", {}) or {})
         self.sparse.load(prefix + "_sparse")
 
         self.chunk_store = ChunkStore()

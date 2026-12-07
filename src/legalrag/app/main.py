@@ -89,6 +89,7 @@ def create_app(
     def _retrievers() -> dict:
         if state["retrievers"] is None:
             state["retrievers"] = R.build_retrievers(root)
+            state["availability"] = R.set_availability(state["retrievers"])
         return state["retrievers"]
 
     def _service() -> ChatService:
@@ -106,10 +107,20 @@ def create_app(
 
     @app.get("/health", response_model=HealthResponse)
     def health() -> HealthResponse:
+        status = R.get_availability() or {
+            c: {"available": True, "reason": ""} for c in R.CATEGORIES
+        }
+        unavailable = [c for c, s in status.items() if not s.get("available")]
+        from legalrag.app.paths import is_serverless
+
         return HealthResponse(
             status="ok",
             categories=list(R.CATEGORIES),
-            retrievers_loaded=state["retrievers"] is not None or state["chat_service"] is not None,
+            retrievers_loaded=state["retrievers"] is not None
+            or state["chat_service"] is not None,
+            unavailable_categories=unavailable,
+            category_status=status,
+            runtime="vercel" if is_serverless() else "local",
         )
 
     @app.post("/chat", response_model=ChatResponse)

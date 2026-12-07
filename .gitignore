@@ -39,3 +39,16 @@ smoke_results*.txt
 
 # Temporary backup files
 *.orig
+*.bak
+
+# Archives / backups (never deploy or commit)
+*.zip
+*.tar.gz
+*.7z
+
+# Vercel
+.vercel/
+
+# Local pytest/scratch outputs
+smoke_results*.txt
+*_results*.txt

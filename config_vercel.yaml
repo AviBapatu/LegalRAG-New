@@ -1,0 +1,39 @@
+# Memory-efficient retrieval profile for constrained hosting (Vercel Hobby /
+# small free instances). Same models and corpora as config.yaml; only the
+# on-disk *index backends* change.
+#
+#   dense_index.type:  ivfpq  -> ~64 bytes/vector instead of 4*dimension
+#   sparse_index.type: sqlite_fts5 -> disk-backed sparse, low RAM
+#
+# Build with:  build_index.py --config config_vercel.yaml
+# (Not run automatically; requires the 512-d embedding indexes to be built.)
+
+retrieval:
+  embedding_provider: openrouter
+  embedding_model: nvidia/nemotron-3.5-embed-8b:free
+  embedding_fallback_model: nvidia/nemotron-3.5-embed-1b:free
+  embedding_dimensions: 512
+  embedding_normalize: true
+  embedding_document_prefix: ""
+  embedding_preprocessing: none
+  embedding_timeout: 30
+  embedding_max_retries: 3
+  embedding_batch_size: 128
+  index_dir: data/index
+  top_k: 10
+  rrf_k: 60
+  mmr_lambda: 0.7
+  structural_boost_strength: 0.1
+  use_structural_boost: true
+  use_mmr: true
+  dense_index:
+    type: ivfpq
+    # Measured on 200k real judgment vectors (768-d):
+    #   nlist=4096,m=64,nprobe=16 -> recall@10 0.636, ~127 bytes/vec
+    #   nlist=2048,m=96,nprobe=64 -> recall@10 0.722, ~127 bytes/vec  (chosen)
+    nlist: 2048
+    m: 96
+    nbits: 8
+    nprobe: 64
+  sparse_index:
+    type: sqlite_fts5

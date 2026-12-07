@@ -11,6 +11,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any, Iterable
 
+from legalrag.app.paths import text_offsets_dir
 from legalrag.generation.text_store import CorpusTextStore
 
 # category -> corpus path relative to the project root
@@ -39,11 +40,17 @@ class MultiCorpusTextStore:
     ) -> None:
         root = Path(root)
         corpora = corpora or CATEGORY_CORPORA
-        cache_dir = Path(cache_dir) if cache_dir else root / "data/cache/text_offsets"
+        # Never write inside the corpus/index dirs; on Vercel only /tmp is writable.
+        cache_dir = Path(cache_dir) if cache_dir else text_offsets_dir(root)
         self._stores: dict[str, CorpusTextStore] = {}
         for category, rel_path in corpora.items():
+            corpus_path = root / rel_path
+            if not corpus_path.is_file():
+                # Corpus is not bundled in this deployment; skip it rather than
+                # failing the whole service.
+                continue
             self._stores[category] = CorpusTextStore(
-                root / rel_path,
+                corpus_path,
                 offsets_path=cache_dir / f"{category}.offsets.json",
             )
 

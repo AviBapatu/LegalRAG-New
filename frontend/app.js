@@ -571,8 +571,8 @@ attachment.addEventListener("change", async () => {
   const file = attachment.files[0];
   if (!file || inFlight || extracting) return;
   clearError();
-  if (file.size > 5 * 1024 * 1024 || !/\.(pdf|txt)$/i.test(file.name)) {
-    showError("Choose a PDF or TXT file under 5 MB."); attachment.value = ""; return;
+  if (file.size > 4 * 1024 * 1024 || !/\.(pdf|txt)$/i.test(file.name)) {
+    showError("Choose a PDF or TXT file under 4 MB."); attachment.value = ""; return;
   }
   if (!window.confirm("Case text will be sent to your configured AI provider when you ask a question. Remove confidential details first. Continue?")) { attachment.value = ""; return; }
   extracting = true;
@@ -597,3 +597,23 @@ removeAttachment.addEventListener("click", () => {
 /* ------------------------------------------------------------------ init */
 loadSession();
 renderConversation();
+
+/* Report categories this deployment cannot serve (e.g. judgments indexes too
+   large to bundle on Vercel). Never silently drops a category. */
+async function loadCategoryAvailability() {
+  const notice = document.getElementById("category-notice");
+  if (!notice) return;
+  try {
+    const response = await fetch("/health");
+    if (!response.ok) return;
+    const data = await response.json();
+    const missing = (data.unavailable_categories || []).filter(Boolean);
+    if (!missing.length) { hide(notice); return; }
+    const labels = missing.map((c) => c.charAt(0).toUpperCase() + c.slice(1));
+    notice.textContent =
+      "This deployment does not include: " + labels.join(", ") +
+      ". Answers will not cite those sources. All local datasets and indexes remain intact.";
+    show(notice);
+  } catch (_) { /* availability is informational */ }
+}
+loadCategoryAvailability();

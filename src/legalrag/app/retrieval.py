@@ -36,15 +36,46 @@ def load_config(path: str | Path) -> dict:
 
 
 def build_retrievers(root: str | Path, categories: tuple[str, ...] = CATEGORIES) -> dict[str, HybridRetriever]:
-    """Build one ``HybridRetriever`` per category from its own config file."""
+    """Build one ``HybridRetriever`` per category from its own config file.
+
+    A category whose index/corpus is not present in this deployment (e.g. the
+    judgments index is far larger than Vercel's 500 MB Python bundle) is skipped
+    rather than crashing the service; availability is reported via
+    ``get_availability``.
+    """
     from legalrag.retrieval import HybridRetriever
     root = Path(root)
     retrievers: dict[str, HybridRetriever] = {}
     for category in categories:
         config_file, name = CATEGORY_CONFIG[category]
-        cfg = load_config(root / config_file)
-        retrievers[category] = HybridRetriever(cfg, category=name)
+        try:
+            cfg = load_config(root / config_file)
+            retrievers[category] = HybridRetriever(cfg, category=name)
+        except Exception:
+            continue
     return retrievers
+
+
+_AVAILABILITY: dict[str, dict] = {}
+
+
+def get_availability() -> dict[str, dict]:
+    """{category: {"available": bool, "reason": str}} for the current runtime."""
+    return _AVAILABILITY
+
+
+def set_availability(retrievers: dict) -> dict[str, dict]:
+    """Record which categories loaded and why the others did not."""
+    _AVAILABILITY.clear()
+    for category in CATEGORIES:
+        if category in retrievers:
+            _AVAILABILITY[category] = {"available": True, "reason": ""}
+        else:
+            _AVAILABILITY[category] = {
+                "available": False,
+                "reason": "Index/corpus not bundled in this deployment",
+            }
+    return _AVAILABILITY
 
 
 class MultiCategoryRetriever:

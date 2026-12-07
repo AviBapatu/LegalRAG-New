@@ -220,6 +220,12 @@ class IndexBuilder:
                         k in stored and stored[k] != v
                         for k, v in expected_meta.items()
                     )
+                    # Never reuse an index built with a different backend
+                    # (e.g. keep flat and ivfpq artifacts separate).
+                    wanted_dense = str((self.retrieval_cfg.get("dense_index") or {}).get("type", "flat")).lower()
+                    stored_dense = str(stored.get("index_type", "flat")).lower()
+                    if stored_dense != wanted_dense:
+                        stale = True
                     if not stale and stored.get("chunk_count") == len(chunks):
                         logger.info("[%s] Index is fresh, skipping rebuild.", name)
                         return
@@ -270,11 +276,27 @@ class IndexBuilder:
         self._init_embedder()
         assert self.embedder is not None
 
-        dense = FAISSDenseIndex(self.embedder.dimension)
+        from . import pipeline as _pipeline
+
+        dense_cfg = self.retrieval_cfg.get("dense_index", {}) or {}
+        if str(dense_cfg.get("type", "flat")).lower() == "ivfpq":
+            dense = _pipeline._build_dense(dense_cfg, self.embedder.dimension)
+        else:
+            # Flat path uses the class bound in this module so existing
+            # builders/tests that patch ``builder.FAISSDenseIndex`` keep working.
+            dense = FAISSDenseIndex(self.embedder.dimension)
+        if hasattr(dense, "train"):
+            dense.train(embeddings)
         dense.add(embeddings, doc_ids)
         dense.save(prefix_str + "_dense", metadata=expected_meta)
 
-        sparse = BM25SparseIndex()
+        sparse_cfg = self.retrieval_cfg.get("sparse_index", {}) or {}
+        if str(sparse_cfg.get("type", "bm25")).lower() == "sqlite_fts5":
+            sparse = _pipeline._build_sparse(sparse_cfg)
+            if getattr(sparse, "path", None) is None:
+                sparse.path = prefix_str + "_sparse.sqlite"
+        else:
+            sparse = BM25SparseIndex()
         sparse.add(texts, doc_ids)
         sparse.save(prefix_str + "_sparse", metadata=expected_meta)
 

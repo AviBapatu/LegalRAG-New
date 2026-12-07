@@ -48,8 +48,9 @@
           <textarea id="question" rows="2" maxlength="2000" placeholder="Ask a legal question or follow up on an answer…"></textarea>
           <div class="attachment-row"><label class="attach-control">＋ Attach case <input type="file" id="attachment" accept=".pdf,.txt,application/pdf,text/plain" /></label><span id="attachment-label" class="muted"></span><button type="button" id="remove-attachment" class="link-btn hidden">Remove</button></div>
           <div class="composer-actions"><button id="ask" type="submit" class="btn btn-primary">Send ↑</button><button id="copy" type="button" class="btn btn-ghost" disabled>Copy answer</button><button id="pdf" type="button" class="btn btn-ghost" disabled>Download PDF</button><span id="status" class="status" role="status" aria-live="polite"></span></div>
-          <p class="hint">Ctrl + Enter to send · PDF/TXT up to 5 MB · Avoid confidential details</p>
+          <p class="hint">Ctrl + Enter to send · PDF/TXT up to 4 MB · Case text is sent to the configured AI provider; avoid confidential details</p>
         </form>
+        <div id="category-notice" class="banner notice hidden" role="status"></div>
         <div id="error" class="banner error hidden" role="alert"></div><button type="button" id="retry" class="btn btn-ghost hidden">Retry question</button>
       </section>
       <footer class="app-footer">General legal information, not legal advice. Citation labels are checked; substantive support and current-law status are not automatically verified.</footer>

@@ -1,14 +1,18 @@
-"""Bounded, in-memory text extraction; no uploaded files are persisted."""
+"""Bounded, in-memory text extraction; no uploaded files are persisted.
+
+The limit is kept under Vercel's 4.5 MB function request-body cap so uploads
+work unchanged on the Hobby plan.
+"""
 from io import BytesIO
 
-MAX_UPLOAD_BYTES = 5 * 1024 * 1024
+MAX_UPLOAD_BYTES = 4 * 1024 * 1024
 MAX_CONTEXT = 12000
 MAX_PAGES = 30
 
 
 def extract_case_text(content: bytes, content_type: str) -> dict:
     if not content or len(content) > MAX_UPLOAD_BYTES:
-        raise ValueError("Select a nonempty file of at most 5 MB.")
+        raise ValueError("Select a nonempty file of at most 4 MB.")
     truncated = False
     if content_type == "text/plain":
         try:

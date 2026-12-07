@@ -78,10 +78,18 @@ class ChatResponse(BaseModel):
     used_count: int
 
 
+class CategoryStatus(BaseModel):
+    available: bool
+    reason: str = ""
+
+
 class HealthResponse(BaseModel):
     status: str
     categories: list[str]
     retrievers_loaded: bool
+    unavailable_categories: list[str] = Field(default_factory=list)
+    category_status: dict[str, CategoryStatus] = Field(default_factory=dict)
+    runtime: str = "local"
 
 
 class CategoryEval(BaseModel):

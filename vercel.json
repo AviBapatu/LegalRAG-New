@@ -1,0 +1,20 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "functions": {
+    "api/index.py": {
+      "maxDuration": 300,
+      "excludeFiles": "{.env,.env.*,.venv/**,node_modules/**,data/raw/**,data/processed/**,data/pilot/**,data/index/**,data/cache/**,**/*.zip,**/*.bak,__pycache__/**,.pytest_cache/**,tests/**,*.md}"
+    }
+  },
+  "rewrites": [
+    { "source": "/static/(.*)", "destination": "/api/index" },
+    { "source": "/chat", "destination": "/api/index" },
+    { "source": "/chat/pdf", "destination": "/api/index" },
+    { "source": "/report/pdf", "destination": "/api/index" },
+    { "source": "/case/extract", "destination": "/api/index" },
+    { "source": "/eval", "destination": "/api/index" },
+    { "source": "/health", "destination": "/api/index" },
+    { "source": "/favicon.ico", "destination": "/api/index" },
+    { "source": "/", "destination": "/api/index" }
+  ]
+}

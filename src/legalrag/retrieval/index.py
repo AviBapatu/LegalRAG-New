@@ -283,6 +283,221 @@ class FAISSDenseIndex(VectorStore):
 
 
 # ---------------------------------------------------------------------------
+# Compressed FAISS index (IVF-PQ)
+# ---------------------------------------------------------------------------
+
+class FAISSIVFPQIndex(VectorStore):
+    """Memory-efficient dense index using ``IndexIVFPQ`` (product quantisation).
+
+    Stores ~``m`` bytes per vector instead of ``4 * dimension``, at the cost of
+    approximate search. Trained once on the corpus; ``nprobe`` trades recall for
+    latency. Same on-disk contract as ``FAISSDenseIndex`` so the retriever treats
+    them identically.
+    """
+
+    def __init__(
+        self,
+        dimension: int,
+        nlist: int = 4096,
+        m: int = 64,
+        nbits: int = 8,
+        nprobe: int = 16,
+        trained: bool = False,
+    ) -> None:
+        self.dimension = int(dimension)
+        self.nlist = int(nlist)
+        self.m = int(m)
+        self.nbits = int(nbits)
+        self.nprobe = int(nprobe)
+        self.index = self._new_index()
+        self._doc_ids: list[str] = []
+        self._trained = bool(trained)
+
+    def _new_index(self):
+        quantizer = faiss.IndexFlatIP(self.dimension)
+        if self.dimension % self.m:
+            # PQ requires dim % m == 0; fall back to the largest valid divisor.
+            for candidate in range(min(self.m, self.dimension), 0, -1):
+                if self.dimension % candidate == 0:
+                    self.m = candidate
+                    break
+        return faiss.IndexIVFPQ(
+            quantizer, self.dimension, self.nlist, self.m, self.nbits,
+            faiss.METRIC_INNER_PRODUCT,
+        )
+
+    @property
+    def doc_ids(self) -> list[str]:
+        return list(self._doc_ids)
+
+    def train(self, embeddings: np.ndarray) -> None:
+        data = np.ascontiguousarray(embeddings, dtype=np.float32)
+        if not self.index.is_trained:
+            self.index.train(data)
+        self._trained = True
+
+    def add(self, embeddings: np.ndarray, doc_ids: list[str]) -> None:
+        if len(embeddings) != len(doc_ids):
+            raise ValueError(
+                f"Embeddings length ({len(embeddings)}) != doc_ids length ({len(doc_ids)})"
+            )
+        data = np.ascontiguousarray(embeddings, dtype=np.float32)
+        if not self.index.is_trained:
+            self.index.train(data)
+            self._trained = True
+        self.index.add(data)
+        self._doc_ids.extend(doc_ids)
+
+    def save(self, path_prefix: str, metadata: dict | None = None) -> None:
+        faiss.write_index(self.index, f"{path_prefix}.faiss")
+        with open(f"{path_prefix}_ids.json", "w", encoding="utf-8") as f:
+            json.dump(self._doc_ids, f)
+        meta = (metadata or {}).copy()
+        meta.update({
+            "chunk_count": len(self._doc_ids),
+            "index_version": INDEX_VERSION,
+            "index_type": "ivfpq",
+            "nlist": self.nlist,
+            "pq_m": self.m,
+            "pq_nbits": self.nbits,
+            "nprobe": self.nprobe,
+        })
+        _write_meta(f"{path_prefix}_meta.json", meta)
+
+    def load(self, path_prefix: str, expected_metadata: dict | None = None) -> None:
+        if expected_metadata:
+            _check_meta(f"{path_prefix}_meta.json", expected_metadata)
+        self.index = faiss.read_index(f"{path_prefix}.faiss")
+        self.dimension = int(self.index.d)
+        self.nlist = int(getattr(self.index, "nlist", self.nlist))
+        self.index.nprobe = int(self.nprobe)
+        with open(f"{path_prefix}_ids.json", "r", encoding="utf-8") as f:
+            self._doc_ids = json.load(f)
+
+    def read_meta(self, path_prefix: str) -> dict:
+        return _read_meta(f"{path_prefix}_meta.json")
+
+    def search(self, query_embedding: np.ndarray, top_k: int = 5) -> list[tuple[str, float]]:
+        if self.index.ntotal == 0 or not self._doc_ids:
+            return []
+        if query_embedding.ndim == 1:
+            query_embedding = query_embedding.reshape(1, -1)
+        if query_embedding.shape[-1] != self.dimension:
+            raise ValueError(
+                f"Query dimension {query_embedding.shape[-1]} does not match "
+                f"index dimension {self.dimension}"
+            )
+        self.index.nprobe = int(self.nprobe)
+        distances, indices = self.index.search(
+            np.ascontiguousarray(query_embedding, dtype=np.float32), top_k
+        )
+        results: list[tuple[str, float]] = []
+        for dist, idx in zip(distances[0], indices[0]):
+            if idx != -1:
+                results.append((self._doc_ids[idx], float(dist)))
+        return results
+
+
+# ---------------------------------------------------------------------------
+# Disk-backed sparse index (SQLite FTS5)
+# ---------------------------------------------------------------------------
+
+class SQLiteFTS5SparseIndex(SparseIndex):
+    """Sparse index stored in a SQLite FTS5 table (disk-backed, low RAM).
+
+    The whole index lives on disk; only the matching rows are read per query, so
+    the full judgment corpus fits on a small instance. ``bm25()`` is FTS5's
+    built-in sparse scorer.
+    """
+
+    def __init__(self, path: str | None = None) -> None:
+        self.path = path
+        self._conn = None
+        self._doc_ids: list[str] = []
+
+    # -- helpers ---------------------------------------------------------
+    def _connect(self):
+        import sqlite3
+
+        if self._conn is None:
+            if not self.path:
+                raise RuntimeError("SQLiteFTS5SparseIndex has no path.")
+            self._conn = sqlite3.connect(self.path, check_same_thread=False)
+            self._conn.execute("PRAGMA journal_mode=WAL")
+            self._conn.execute("PRAGMA synchronous=NORMAL")
+        return self._conn
+
+    @staticmethod
+    def _fts_query(query: str) -> str:
+        """Sanitise a user query into a safe FTS5 MATCH expression."""
+        import re
+
+        tokens = re.findall(r"[A-Za-z0-9]+", query.lower())
+        return " OR ".join(f'"{t}"' for t in tokens if len(t) > 1)
+
+    # -- SparseIndex -----------------------------------------------------
+    @property
+    def doc_ids(self) -> list[str]:
+        return list(self._doc_ids)
+
+    def add(self, texts: list[str], doc_ids: list[str]) -> None:
+        if len(texts) != len(doc_ids):
+            raise ValueError(
+                f"Texts length ({len(texts)}) != doc_ids length ({len(doc_ids)})"
+            )
+        conn = self._connect()
+        conn.execute("DROP TABLE IF EXISTS chunks")
+        conn.execute(
+            "CREATE VIRTUAL TABLE chunks USING fts5(doc_id UNINDEXED, body, tokenize='unicode61')"
+        )
+        conn.executemany(
+            "INSERT INTO chunks(doc_id, body) VALUES (?, ?)",
+            [(cid, text) for cid, text in zip(doc_ids, texts)],
+        )
+        conn.commit()
+        self._doc_ids = list(doc_ids)
+
+    def save(self, path_prefix: str, metadata: dict | None = None) -> None:
+        conn = self._connect()
+        conn.commit()
+        meta = (metadata or {}).copy()
+        meta.update({
+            "chunk_count": len(self._doc_ids),
+            "index_version": INDEX_VERSION,
+            "index_type": "sqlite_fts5",
+            "path": self.path,
+        })
+        _write_meta(f"{path_prefix}_meta.json", meta)
+
+    def load(self, path_prefix: str, expected_metadata: dict | None = None) -> None:
+        if expected_metadata:
+            _check_meta(f"{path_prefix}_meta.json", expected_metadata)
+        self.path = f"{path_prefix}.sqlite"
+        conn = self._connect()
+        row = conn.execute("SELECT count(*) FROM chunks").fetchone()
+        self._doc_ids = [None] * int(row[0]) if row else []
+
+    def read_meta(self, path_prefix: str) -> dict:
+        return _read_meta(f"{path_prefix}_meta.json")
+
+    def search(self, query: str, top_k: int = 5) -> list[tuple[str, float]]:
+        match = self._fts_query(query)
+        if not match:
+            return []
+        conn = self._connect()
+        try:
+            rows = conn.execute(
+                "SELECT doc_id, bm25(chunks) AS score FROM chunks "
+                "WHERE chunks MATCH ? ORDER BY score LIMIT ?",
+                (match, int(top_k)),
+            ).fetchall()
+        except Exception:
+            return []
+        # FTS5 bm25() returns negative values (lower = better); flip for ranking.
+        return [(row[0], -float(row[1])) for row in rows if row[0]]
+
+
+# ---------------------------------------------------------------------------
 # BM25 sparse index
 # ---------------------------------------------------------------------------
 
