@@ -97,3 +97,8 @@ def test_frontend_discloses_unavailable_categories():
     html = (ROOT / "frontend" / "index.html").read_text(encoding="utf-8")
     assert "4 MB" in html
     assert "configured AI provider" in html
+
+def test_vercel_config_has_no_rewrites():
+    cfg = json.loads((ROOT / "vercel.json").read_text(encoding="utf-8"))
+    assert "rewrites" not in cfg
+    assert "routes" not in cfg
